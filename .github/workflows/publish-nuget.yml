@@ -1,0 +1,96 @@
+name: Publish to NuGet
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Steamworks.NET upstream release tag
+        required: true
+        default: '2025.165.0'
+        type: string
+
+permissions: {}
+
+jobs:
+  build:
+    runs-on: windows-2025
+    permissions:
+      contents: read
+    steps:
+      - name: Validate release tag
+        shell: pwsh
+        env:
+          RELEASE_TAG: ${{ inputs.tag }}
+        run: |
+          if ($env:RELEASE_TAG -cnotmatch '\A(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\z') {
+            throw 'Use a release tag in the form major.minor.patch.'
+          }
+
+      - name: Check out upstream release
+        uses: actions/checkout@v6
+        with:
+          repository: rlabrecque/Steamworks.NET
+          ref: refs/tags/${{ inputs.tag }}
+          persist-credentials: false
+
+      - name: Set up .NET
+        uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Build standalone assemblies
+        working-directory: Standalone2.0
+        run: dotnet build -t:BatchBuild Steamworks.NET.Standard.sln --nologo
+
+      - name: Pack Steamworks.NET
+        shell: pwsh
+        working-directory: Standalone2.0
+        env:
+          RELEASE_TAG: ${{ inputs.tag }}
+        run: |
+          # The checked-in manifest predates the release. Keep its package layout
+          # and record the checked-out commit alongside the version from the tag.
+          $commit = git rev-parse HEAD
+          if ($LASTEXITCODE -ne 0) {
+            throw 'Cannot resolve the source commit for the package manifest.'
+          }
+
+          [xml] $manifest = Get-Content -Raw -LiteralPath 'Steamworks.NET.nuspec'
+          $manifest.package.metadata.repository.SetAttribute('commit', $commit)
+          $releaseManifest = Join-Path $PWD 'Steamworks.NET.release.nuspec'
+          $manifest.Save($releaseManifest)
+
+          dotnet pack $releaseManifest --version $env:RELEASE_TAG --output ../artifacts --nologo
+
+      - name: Upload NuGet package
+        uses: actions/upload-artifact@v4
+        with:
+          name: nuget-package
+          path: artifacts/Steamworks.NET.${{ inputs.tag }}.nupkg
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      id-token: write
+    steps:
+      - name: Download NuGet package
+        uses: actions/download-artifact@v4
+        with:
+          name: nuget-package
+          path: artifacts
+
+      - name: Exchange GitHub OIDC token for a NuGet API key
+        id: nuget-login
+        uses: NuGet/login@8d196754b4036150537f80ac539e15c2f1028841 # v1.2.0
+        with:
+          user: ${{ vars.NUGET_USER }}
+
+      - name: Push to NuGet.org
+        env:
+          NUGET_API_KEY: ${{ steps.nuget-login.outputs.NUGET_API_KEY }}
+          RELEASE_TAG: ${{ inputs.tag }}
+        run: |
+          dotnet nuget push "artifacts/Steamworks.NET.${RELEASE_TAG}.nupkg" \
+            --api-key "$NUGET_API_KEY" --source https://api.nuget.org/v3/index.json --skip-duplicate
