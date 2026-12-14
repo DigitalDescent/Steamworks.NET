@@ -38,13 +38,25 @@ jobs:
         with:
           dotnet-version: '10.0.x'
 
+      - name: Locate standalone project
+        shell: pwsh
+        run: |
+          if (Test-Path 'Standalone2.0/Steamworks.NET.Standard.sln') {
+            $directory = 'Standalone2.0'
+          } elseif (Test-Path 'Standalone/Steamworks.NET.Standard.sln') {
+            $directory = 'Standalone'
+          } else {
+            throw 'The selected release does not contain a standalone .NET Standard solution.'
+          }
+          "STANDALONE_DIR=$directory" >> $env:GITHUB_ENV
+
       - name: Build standalone assemblies
-        working-directory: Standalone2.0
+        working-directory: ${{ env.STANDALONE_DIR }}
         run: dotnet build -t:BatchBuild Steamworks.NET.Standard.sln --nologo
 
       - name: Pack Steamworks.NET
         shell: pwsh
-        working-directory: Standalone2.0
+        working-directory: ${{ env.STANDALONE_DIR }}
         env:
           RELEASE_TAG: ${{ inputs.tag }}
         run: |
